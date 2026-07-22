@@ -1,6 +1,27 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import Task from "@/models/task.model";
+import { verifyAuth } from "@/lib/auth-guard";
+import { z } from "zod";
+
+const createTaskSchema = z.object({
+  title: z.string().min(1, "Title is required").max(150),
+  description: z.string().min(1, "Description is required"),
+  status: z.enum(["todo", "in_progress", "done"]).optional().default("todo"),
+  priority: z.enum(["low", "medium", "high", "urgent"]).optional().default("low"),
+  assignedTo: z.object({
+    uid: z.string(),
+    displayName: z.string(),
+    photoURL: z.string().optional().default(""),
+    email: z.string().optional().default(""),
+  }),
+  createdBy: z.object({
+    uid: z.string(),
+    displayName: z.string(),
+    photoURL: z.string().optional().default(""),
+    email: z.string().optional().default(""),
+  }).optional(),
+});
 
 export async function GET() {
   try {
@@ -36,13 +57,28 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const authUser = await verifyAuth(request);
+    if (!authUser) {
+      return NextResponse.json({ message: "Unauthorized. Please log in." }, { status: 401 });
+    }
+
     await connectToDatabase();
     const body = await request.json();
-    const { title, description, assignedTo, createdBy, status = "todo", priority = "low" } = body;
 
-    if (!title || !description || !assignedTo || !createdBy) {
-      return NextResponse.json({ message: "Missing required task fields" }, { status: 400 });
+    const validation = createTaskSchema.safeParse(body);
+    if (!validation.success) {
+      const errorMessage = validation.error.issues[0]?.message || "Invalid task data";
+      return NextResponse.json({ message: errorMessage }, { status: 400 });
     }
+
+    const { title, description, assignedTo, status, priority } = validation.data;
+
+    const creatorPayload = validation.data.createdBy || {
+      uid: authUser.uid,
+      displayName: authUser.displayName,
+      photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(authUser.displayName)}&background=0058BE&color=fff&bold=true`,
+      email: authUser.email,
+    };
 
     // Get max order in target status column
     const highestTask = await Task.findOne({ status }).sort({ order: -1 }).select("order");
@@ -55,7 +91,7 @@ export async function POST(request: Request) {
       priority,
       order: nextOrder,
       assignedTo,
-      createdBy,
+      createdBy: creatorPayload,
     });
 
     // Broadcast real-time socket event if socket server is initialized

@@ -1,6 +1,17 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import Comment from "@/models/comment.model";
+import { verifyAuth } from "@/lib/auth-guard";
+import { z } from "zod";
+
+const createCommentSchema = z.object({
+  content: z.string().min(1, "Comment content is required"),
+  author: z.object({
+    uid: z.string(),
+    displayName: z.string(),
+    photoURL: z.string().optional().default(""),
+  }).optional(),
+});
 
 export async function GET(
   request: Request,
@@ -21,19 +32,31 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authUser = await verifyAuth(request);
+    if (!authUser) {
+      return NextResponse.json({ message: "Unauthorized. Please log in." }, { status: 401 });
+    }
+
     await connectToDatabase();
     const { id } = await params;
     const body = await request.json();
-    const { content, author } = body;
 
-    if (!content || !author || !author.uid) {
-      return NextResponse.json({ message: "Content and author are required" }, { status: 400 });
+    const validation = createCommentSchema.safeParse(body);
+    if (!validation.success) {
+      return NextResponse.json({ message: "Invalid comment content" }, { status: 400 });
     }
+
+    const { content } = validation.data;
+    const authorPayload = validation.data.author || {
+      uid: authUser.uid,
+      displayName: authUser.displayName,
+      photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(authUser.displayName)}&background=0058BE&color=fff&bold=true`,
+    };
 
     const newComment = await Comment.create({
       taskId: id,
       content,
-      author,
+      author: authorPayload,
     });
 
     if ((global as any).io) {

@@ -2,42 +2,44 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import User from "@/models/user.model";
 import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
 
-const JWT_SECRET = process.env.JWT_SECRET || "kanban_flow_jwt_secret_key_2026";
+const registerSchema = z.object({
+  name: z.string().min(1, "Full name is required").trim(),
+  email: z.string().email("Please enter a valid email address").trim().toLowerCase(),
+  password: z.string().min(6, "Password must be at least 6 characters long"),
+  confirmPassword: z.string().min(1, "Confirm password is required"),
+}).refine((data) => data.password === data.confirmPassword, {
+  message: "Passwords do not match",
+  path: ["confirmPassword"],
+});
 
 export async function POST(req: Request) {
   try {
+    const jwtSecret = process.env.JWT_SECRET;
+    if (!jwtSecret) {
+      return NextResponse.json({ error: "JWT_SECRET environment variable missing" }, { status: 500 });
+    }
+
     await connectToDatabase();
-    const { name, email, password, confirmPassword } = await req.json();
+    const body = await req.json();
 
-    if (!name || !name.trim()) {
-      return NextResponse.json({ error: "Full name is required" }, { status: 400 });
+    const validation = registerSchema.safeParse(body);
+    if (!validation.success) {
+      const errorMessage = validation.error.issues[0]?.message || "Invalid registration input";
+      return NextResponse.json({ error: errorMessage }, { status: 400 });
     }
 
-    if (!email || !email.trim()) {
-      return NextResponse.json({ error: "Email address is required" }, { status: 400 });
-    }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      return NextResponse.json({ error: "Please enter a valid email address" }, { status: 400 });
-    }
-
-    if (!password || password.length < 6) {
-      return NextResponse.json({ error: "Password must be at least 6 characters long" }, { status: 400 });
-    }
-
-    if (password !== confirmPassword) {
-      return NextResponse.json({ error: "Passwords do not match" }, { status: 400 });
-    }
-
+    const { name, email, password } = validation.data;
     const cleanEmail = email.toLowerCase().trim();
-    const existingUser = await User.findOne({ email: cleanEmail });
 
+    const existingUser = await User.findOne({ email: cleanEmail });
     if (existingUser) {
       return NextResponse.json({ error: "An account with this email already exists" }, { status: 400 });
     }
 
+    const hashedPassword = await bcrypt.hash(password, 10);
     const uid = `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const displayName = name.trim();
     const photoURL = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(displayName)}`;
@@ -47,7 +49,7 @@ export async function POST(req: Request) {
       email: cleanEmail,
       displayName,
       photoURL,
-      password,
+      password: hashedPassword,
     });
 
     const token = jwt.sign(
@@ -56,11 +58,11 @@ export async function POST(req: Request) {
         email: newUser.email,
         displayName: newUser.displayName,
       },
-      JWT_SECRET,
+      jwtSecret,
       { expiresIn: "7d" }
     );
 
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         success: true,
         user: {
@@ -73,6 +75,15 @@ export async function POST(req: Request) {
       },
       { status: 201 }
     );
+
+    response.cookies.set("auth-token", token, {
+      httpOnly: false,
+      path: "/",
+      maxAge: 7 * 24 * 60 * 60,
+      sameSite: "lax",
+    });
+
+    return response;
   } catch (error: any) {
     console.error("Database Auth Register error:", error);
     return NextResponse.json({ error: error.message || "Internal Server Error" }, { status: 500 });

@@ -1,18 +1,37 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import Task from "@/models/task.model";
+import { verifyAuth } from "@/lib/auth-guard";
+import { z } from "zod";
+
+const reorderSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      status: z.enum(["todo", "in_progress", "done"]),
+      order: z.number(),
+    })
+  ),
+});
 
 export async function PUT(request: Request) {
   try {
-    await connectToDatabase();
-    const body = await request.json();
-    const { items } = body; // Array of { id, status, order }
-
-    if (!Array.isArray(items)) {
-      return NextResponse.json({ message: "Invalid payload: items array required" }, { status: 400 });
+    const authUser = await verifyAuth(request);
+    if (!authUser) {
+      return NextResponse.json({ message: "Unauthorized. Please log in." }, { status: 401 });
     }
 
-    const bulkOps = items.map((item: { id: string; status: string; order: number }) => ({
+    await connectToDatabase();
+    const body = await request.json();
+
+    const validation = reorderSchema.safeParse(body);
+    if (!validation.success) {
+      return NextResponse.json({ message: "Invalid reorder payload: items array required" }, { status: 400 });
+    }
+
+    const { items } = validation.data;
+
+    const bulkOps = items.map((item) => ({
       updateOne: {
         filter: { _id: item.id },
         update: { $set: { status: item.status, order: item.order } },

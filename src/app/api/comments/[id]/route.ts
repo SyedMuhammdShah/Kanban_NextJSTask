@@ -1,16 +1,33 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import Comment from "@/models/comment.model";
+import { verifyAuth } from "@/lib/auth-guard";
+import { z } from "zod";
+
+const updateCommentSchema = z.object({
+  content: z.string().min(1, "Comment content cannot be empty"),
+});
 
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authUser = await verifyAuth(request);
+    if (!authUser) {
+      return NextResponse.json({ message: "Unauthorized. Please log in." }, { status: 401 });
+    }
+
     await connectToDatabase();
     const { id } = await params;
     const body = await request.json();
-    const { content } = body;
+
+    const validation = updateCommentSchema.safeParse(body);
+    if (!validation.success) {
+      return NextResponse.json({ message: "Comment content cannot be empty" }, { status: 400 });
+    }
+
+    const { content } = validation.data;
 
     const updatedComment = await Comment.findByIdAndUpdate(
       id,
@@ -37,6 +54,11 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authUser = await verifyAuth(request);
+    if (!authUser) {
+      return NextResponse.json({ message: "Unauthorized. Please log in." }, { status: 401 });
+    }
+
     await connectToDatabase();
     const { id } = await params;
 
